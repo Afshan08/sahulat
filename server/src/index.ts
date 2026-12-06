@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { createApp } from './app.js';
+import { createApp, createVercelHandler } from './app.js';
 import { connectDatabase } from './config/db.js';
 import { initSocketServer } from './realtime/socket.js';
 
@@ -36,4 +36,8 @@ async function startServer() {
   }
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  void startServer();
+}
+
+export default createVercelHandler();
