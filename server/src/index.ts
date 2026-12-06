@@ -1,7 +1,9 @@
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { createApp } from './app.js';
 import { connectDatabase } from './config/db.js';
+import { initSocketServer } from './realtime/socket.js';
 
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) });
 
@@ -17,10 +19,12 @@ async function startServer() {
   }
 
   const app = createApp();
+  const httpServer = http.createServer(app);
+  initSocketServer(httpServer);
 
-  // Start HTTP server immediately so frontend proxy requests don't hit ECONNREFUSED while Atlas connects
-  app.listen(PORT, () => {
-    console.log(`Express auth server listening on http://localhost:${PORT}`);
+  // Start HTTP + Socket.IO server immediately so frontend proxy requests don't hit ECONNREFUSED
+  httpServer.listen(PORT, () => {
+    console.log(`Express + Socket.IO server listening on http://localhost:${PORT}`);
   });
 
   try {

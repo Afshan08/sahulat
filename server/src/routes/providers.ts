@@ -12,11 +12,12 @@ import {
 } from '../middleware/authMiddleware.js';
 import { uploadProviderDocuments } from '../middleware/uploadMiddleware.js';
 import {
-  Notification,
+  Availability,
   Provider,
   Service,
   type IProviderDocument,
 } from '../models/index.js';
+import { createAndEmitNotification } from '../realtime/socket.js';
 
 const router = Router();
 
@@ -313,7 +314,7 @@ router.patch(
       provider.reviewedAt = new Date();
       await provider.save();
 
-      await Notification.create({
+      await createAndEmitNotification({
         recipientId: provider.userId,
         type:
           parsed.data.status === 'Verified'
@@ -342,5 +343,103 @@ router.patch(
     }
   }
 );
+
+/**
+ * Provider: view own availability slots.
+ */
+router.get(
+  '/me/availability',
+  requireAuth,
+  requireRole('provider'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const provider = await Provider.findOne({ userId: req.currentUser!._id });
+      if (!provider) {
+        res.json({ slots: [] });
+        return;
+      }
+      const slots = await Availability.find({ providerId: provider._id }).sort({
+        date: 1,
+        slot: 1,
+      });
+      res.json({ slots });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Provider: add an availability slot.
+ */
+router.post(
+  '/me/availability',
+  requireAuth,
+  requireRole('provider'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const schema = z.object({
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD.'),
+        slot: z.string().trim().min(2).max(50),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          message: parsed.error.issues[0]?.message || 'Invalid availability slot.',
+        });
+        return;
+      }
+
+      const provider = await Provider.findOne({ userId: req.currentUser!._id });
+      if (!provider) {
+        res.status(404).json({ message: 'Submit a provider application first.' });
+        return;
+      }
+
+      const slot = await Availability.findOneAndUpdate(
+        {
+          providerId: provider._id,
+          date: parsed.data.date,
+          slot: parsed.data.slot,
+        },
+        {
+          $setOnInsert: {
+            providerId: provider._id,
+            date: parsed.data.date,
+            slot: parsed.data.slot,
+            isBooked: false,
+          },
+        },
+        { upsert: true, new: true }
+      );
+
+      res.status(201).json({ slot });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Customer-facing: fetch open availability slots for a verified provider.
+ */
+router.get('/:id/availability', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: 'Invalid provider ID.' });
+      return;
+    }
+
+    const slots = await Availability.find({
+      providerId: id,
+      isBooked: false,
+    }).sort({ date: 1, slot: 1 });
+
+    res.json({ slots });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export default router;

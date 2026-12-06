@@ -379,6 +379,14 @@ export function DashboardPage() {
             </CardContent>
           </Card>
         </div>
+
+        {user.role === 'customer' && <CustomerWorkspace />}
+        {user.role === 'provider' && (
+          <ProviderWorkspace onApplicationUpdated={() => void loadOverview()} />
+        )}
+        {user.role === 'admin' && (
+          <AdminWorkspace onDataChanged={() => void loadOverview()} />
+        )}
       </div>
     </div>
   );

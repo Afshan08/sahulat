@@ -2,8 +2,12 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import mongoose from 'mongoose';
+import adminRoutes from './routes/admin.js';
 import authRoutes from './routes/auth.js';
+import bookingsRoutes from './routes/bookings.js';
 import chatRoutes from './routes/chat.js';
+import notificationsRoutes from './routes/notifications.js';
+import paymentsRoutes from './routes/payments.js';
 import providersRoutes from './routes/providers.js';
 import rolesRoutes from './routes/roles.js';
 import servicesRoutes from './routes/services.js';
@@ -34,6 +38,10 @@ export function createApp() {
   app.use('/api/chat', chatRoutes);
   app.use('/api/services', servicesRoutes);
   app.use('/api/providers', providersRoutes);
+  app.use('/api/bookings', bookingsRoutes);
+  app.use('/api/payments', paymentsRoutes);
+  app.use('/api/notifications', notificationsRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api', rolesRoutes);
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

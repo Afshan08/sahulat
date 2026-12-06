@@ -10,14 +10,21 @@ import {
 import mongoose from 'mongoose';
 import OpenAI from 'openai';
 import { z } from 'zod';
-import { User } from '../models/User.js';
+import {
+  Booking,
+  BookingHistory,
+  CustomerRequest,
+  Policy,
+  Provider,
+  Service,
+  User,
+} from '../models/index.js';
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const MAX_SESSIONS = 500;
 
-// Disable OpenAI platform tracing since requests are routed to Google Gemini.
 setTracingDisabled(true);
 
 export interface ChatAgentContext {
@@ -31,41 +38,21 @@ export interface ChatAgentContext {
   currentPage: string;
 }
 
-interface FAQEntry {
-  id: string;
-  topic: string;
-  keywords: string[];
-  answer: string;
-}
-
-const SUPPORT_FAQ: FAQEntry[] = [
+const FALLBACK_FAQ = [
   {
-    id: 'signup-requirements',
     topic: 'Account Registration & Password Rules',
-    keywords: ['signup', 'register', 'create', 'account', 'password', 'rules', 'length', 'name'],
     answer:
-      'To create an account on the Sign Up page, provide your full name (at least 2 characters), a valid unique email address, and a password of at least 8 characters. Passwords are hashed with bcrypt before being stored in MongoDB.',
+      'Sign up with your name, unique email, and a password of at least 8 characters. Admin registration requires a valid invite code.',
   },
   {
-    id: 'login-telemetry',
-    topic: 'First Login, Last Login & IP Address Tracking',
-    keywords: ['first', 'last', 'login', 'time', 'timestamp', 'ip', 'address', 'tracking', 'telemetry', 'dashboard'],
+    topic: 'Booking Lifecycle & Tracking Numbers',
     answer:
-      'Every account tracks firstLoggedInAt, lastLoggedInAt, and lastLoginIp in MongoDB. Your first login timestamp is captured the first time you authenticate and stays fixed, while lastLoggedInAt and lastLoginIp update on every subsequent login and are displayed on your Dashboard.',
+      'Bookings get a unique ID like SH-2026-0001 and move strictly through Requested -> Accepted -> On the way -> In Progress -> Completed (or Cancelled). Every change is permanently logged in bookingHistory.',
   },
   {
-    id: 'sessions-cookies',
-    topic: 'Sessions, Cookies & Signing Out',
-    keywords: ['session', 'cookie', 'jwt', 'logout', 'sign out', 'stay logged in', 'expire'],
+    topic: 'Sahulat Wallet & Idempotent Payments',
     answer:
-      'Authentication uses a signed JWT stored in an HTTP-only cookie (auth_token) valid for 7 days. Clicking Sign out on the Dashboard clears that cookie immediately.',
-  },
-  {
-    id: 'troubleshooting-login',
-    topic: 'Troubleshooting Login Errors',
-    keywords: ['error', 'invalid', 'cannot', 'failed', 'forgot', 'duplicate', 'already exists', '401', '503'],
-    answer:
-      'If you see "Invalid email or password", verify your email spelling and password. You can ask the assistant to check whether your email is registered. If the server reports a 503 database error, verify that MONGODB_URI is configured and connected.',
+      'Customers start with Rs. 10,000 in their Sahulat Wallet. Payments use unique idempotency keys so retries never charge twice.',
   },
 ];
 
@@ -115,11 +102,11 @@ const getAccountProfileTool = tool<
 >({
   name: 'get_account_profile',
   description:
-    'Look up the currently signed-in customer profile and login telemetry (name, email, firstLoggedInAt, lastLoggedInAt, lastLoginIp) from MongoDB.',
+    'Look up the signed-in user profile, role, Sahulat Wallet balance, and login telemetry from MongoDB.',
   parameters: z.object({
     reason: z
       .string()
-      .describe('Short reason for retrieving the customer account profile.'),
+      .describe('Short reason for retrieving the user account profile.'),
   }),
   async execute(_input, runContext?: RunContext<ChatAgentContext>) {
     const ctx = runContext?.context;
@@ -150,15 +137,173 @@ const getAccountProfileTool = tool<
       authenticated: true,
       name: user.name,
       email: user.email,
-      createdAt: user.createdAt.toISOString(),
-      firstLoggedInAt: user.firstLoggedInAt
-        ? user.firstLoggedInAt.toISOString()
-        : null,
-      lastLoggedInAt: user.lastLoggedInAt
-        ? user.lastLoggedInAt.toISOString()
-        : null,
+      role: user.role,
+      walletBalancePkr: user.walletBalancePkr,
+      area: user.area,
+      city: user.city,
+      firstLoggedInAt: user.firstLoggedInAt?.toISOString() ?? null,
+      lastLoggedInAt: user.lastLoggedInAt?.toISOString() ?? null,
       lastLoginIp: user.lastLoginIp,
       currentRequestIp: ctx.requestIp,
+    });
+  },
+});
+
+const listAvailableServicesTool = tool<
+  z.ZodObject<{ category: z.ZodString }>,
+  ChatAgentContext
+>({
+  name: 'list_available_services',
+  description:
+    'List active Sahulat services and PKR price ranges from MongoDB. Pass "all" for all categories or a specific category like "Plumbing".',
+  parameters: z.object({
+    category: z
+      .string()
+      .describe('Service category filter or "all" to list all active services.'),
+  }),
+  async execute(input) {
+    if (mongoose.connection.readyState !== 1) {
+      return JSON.stringify({ error: 'Database is currently disconnected.' });
+    }
+
+    const filter: Record<string, unknown> = { isActive: true };
+    if (input.category.trim().toLowerCase() !== 'all') {
+      filter.category = { $regex: input.category.trim(), $options: 'i' };
+    }
+
+    const services = await Service.find(filter)
+      .select('category serviceName minPricePkr maxPricePkr description')
+      .sort({ category: 1, serviceName: 1 })
+      .limit(20);
+
+    return JSON.stringify({ services });
+  },
+});
+
+const lookupBookingTool = tool<
+  z.ZodObject<{ trackingNumber: z.ZodString }>,
+  ChatAgentContext
+>({
+  name: 'lookup_booking',
+  description:
+    'Look up a Sahulat booking by tracking number (e.g. SH-2026-0001) and its status history, respecting user ownership and role.',
+  parameters: z.object({
+    trackingNumber: z
+      .string()
+      .describe('Booking tracking number such as SH-2026-0001.'),
+  }),
+  async execute(input, runContext?: RunContext<ChatAgentContext>) {
+    const ctx = runContext?.context;
+    if (!ctx?.isAuthenticated || !ctx.userId) {
+      return JSON.stringify({
+        error: 'Please sign in to look up booking details.',
+      });
+    }
+
+    if (mongoose.connection.readyState !== 1) {
+      return JSON.stringify({ error: 'Database is currently disconnected.' });
+    }
+
+    const booking = await Booking.findOne({
+      trackingNumber: input.trackingNumber.trim().toUpperCase(),
+    })
+      .populate('serviceId', 'category serviceName')
+      .populate('providerId', 'providerName userId contactPhone');
+
+    if (!booking) {
+      return JSON.stringify({ found: false, message: 'Booking not found.' });
+    }
+
+    if (ctx.userRole === 'customer' && booking.customerId.toString() !== ctx.userId) {
+      return JSON.stringify({
+        error: 'Access denied: you can only view your own bookings.',
+      });
+    }
+
+    if (ctx.userRole === 'provider') {
+      const myProvider = await Provider.findOne({ userId: ctx.userId });
+      if (!myProvider || booking.providerId._id.toString() !== myProvider._id.toString()) {
+        return JSON.stringify({
+          error: 'Access denied: this booking is not assigned to you.',
+        });
+      }
+    }
+
+    const history = await BookingHistory.find({ bookingId: booking._id })
+      .select('oldStatus newStatus note changedAt')
+      .sort({ changedAt: 1 });
+
+    return JSON.stringify({
+      found: true,
+      trackingNumber: booking.trackingNumber,
+      status: booking.status,
+      paymentStatus: booking.paymentStatus,
+      refundEligible: booking.refundEligible,
+      quotedPricePkr: booking.quotedPricePkr,
+      area: booking.area,
+      scheduledFor: booking.scheduledFor.toISOString(),
+      service: booking.serviceId,
+      provider: booking.providerId,
+      history,
+    });
+  },
+});
+
+const createSupportTicketTool = tool<
+  z.ZodObject<{
+    subject: z.ZodString;
+    message: z.ZodString;
+    bookingTrackingId: z.ZodString;
+  }>,
+  ChatAgentContext
+>({
+  name: 'create_support_ticket',
+  description:
+    'Save a Customer Request / support ticket into MongoDB for the Sahulat support team. Pass "none" for bookingTrackingId if not tied to a booking.',
+  parameters: z.object({
+    subject: z.string().describe('Short subject line for the support ticket.'),
+    message: z.string().describe('Detailed description of the customer issue.'),
+    bookingTrackingId: z
+      .string()
+      .describe('Related booking tracking ID (e.g. SH-2026-0001) or "none".'),
+  }),
+  async execute(input, runContext?: RunContext<ChatAgentContext>) {
+    const ctx = runContext?.context;
+    if (!ctx?.isAuthenticated || !ctx.userId || !ctx.userEmail || !ctx.userName) {
+      return JSON.stringify({
+        error: 'Please sign in first so I can attach your account to a support ticket.',
+      });
+    }
+
+    if (mongoose.connection.readyState !== 1) {
+      return JSON.stringify({ error: 'Database is currently disconnected.' });
+    }
+
+    const tracking =
+      input.bookingTrackingId.trim().toLowerCase() === 'none'
+        ? null
+        : input.bookingTrackingId.trim().toUpperCase();
+
+    const linkedBooking = tracking
+      ? await Booking.findOne({ trackingNumber: tracking })
+      : null;
+
+    const ticket = await CustomerRequest.create({
+      customerName: ctx.userName,
+      email: ctx.userEmail,
+      bookingTrackingId: tracking,
+      bookingId: linkedBooking?._id ?? null,
+      userId: ctx.userId,
+      subject: input.subject.trim(),
+      message: input.message.trim(),
+      submittedAt: new Date(),
+    });
+
+    return JSON.stringify({
+      created: true,
+      ticketId: ticket._id.toString(),
+      status: ticket.status,
+      bookingTrackingId: ticket.bookingTrackingId,
     });
   },
 });
@@ -185,9 +330,7 @@ const checkEmailRegistrationTool = tool<
     }
 
     if (mongoose.connection.readyState !== 1) {
-      return JSON.stringify({
-        error: 'Database is currently disconnected.',
-      });
+      return JSON.stringify({ error: 'Database is currently disconnected.' });
     }
 
     const exists = await User.exists({ email: normalizedEmail });
@@ -204,11 +347,11 @@ const searchSupportFaqTool = tool<
 >({
   name: 'search_support_faq',
   description:
-    'Search the AuthPortal help knowledge base for rules about signup, password requirements, login tracking, IP logging, cookies, and troubleshooting.',
+    'Search Sahulat policies and FAQs (stored in MongoDB policies collection) for booking lifecycle, refunds, provider verification, and wallet rules.',
   parameters: z.object({
     query: z
       .string()
-      .describe('Keywords or question to search in the support FAQ.'),
+      .describe('Keywords or question to search in Sahulat policies and FAQs.'),
   }),
   async execute(input) {
     const terms = input.query
@@ -216,26 +359,34 @@ const searchSupportFaqTool = tool<
       .split(/\s+/)
       .filter((t) => t.length > 1);
 
-    const scored = SUPPORT_FAQ.map((entry) => {
-      const haystack = `${entry.topic} ${entry.keywords.join(' ')} ${entry.answer}`.toLowerCase();
-      const score = terms.reduce(
-        (acc, term) => (haystack.includes(term) ? acc + 1 : acc),
-        0
+    let entries = FALLBACK_FAQ;
+    if (mongoose.connection.readyState === 1) {
+      const dbPolicies = await Policy.find({ isPublished: true }).select(
+        'title content'
       );
-      return { entry, score };
-    })
+      if (dbPolicies.length > 0) {
+        entries = dbPolicies.map((p) => ({
+          topic: p.title,
+          answer: p.content,
+        }));
+      }
+    }
+
+    const scored = entries
+      .map((entry) => {
+        const haystack = `${entry.topic} ${entry.answer}`.toLowerCase();
+        const score = terms.reduce(
+          (acc, term) => (haystack.includes(term) ? acc + 1 : acc),
+          0
+        );
+        return { entry, score };
+      })
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score)
-      .map((item) => ({
-        topic: item.entry.topic,
-        answer: item.entry.answer,
-      }));
+      .map((item) => item.entry);
 
     return JSON.stringify({
-      matches:
-        scored.length > 0
-          ? scored
-          : SUPPORT_FAQ.map((e) => ({ topic: e.topic, answer: e.answer })),
+      matches: scored.length > 0 ? scored : entries,
     });
   },
 });
@@ -248,9 +399,7 @@ const getSystemStatusTool = tool<
   description:
     'Check live backend health, MongoDB connection status, current server time, and the caller IP address.',
   parameters: z.object({
-    reason: z
-      .string()
-      .describe('Short reason for checking system status.'),
+    reason: z.string().describe('Short reason for checking system status.'),
   }),
   async execute(_input, runContext?: RunContext<ChatAgentContext>) {
     return JSON.stringify({
@@ -281,31 +430,36 @@ function buildGeminiModel(): OpenAIChatCompletionsModel {
 
 function createSupportAgent(model: OpenAIChatCompletionsModel) {
   return new Agent<ChatAgentContext>({
-    name: 'AuthPortal Support Assistant',
+    name: 'Sahulat Support Assistant',
     model,
     instructions: (runContext: RunContext<ChatAgentContext>) => {
       const ctx = runContext.context;
       const authSummary = ctx.isAuthenticated
-        ? `The customer is SIGNED IN as "${ctx.userName}" (${ctx.userEmail}), role: ${ctx.userRole}, wallet: Rs. ${ctx.walletBalancePkr ?? 0}.`
-        : 'The customer is a GUEST (not signed in yet).';
+        ? `The user is SIGNED IN as "${ctx.userName}" (${ctx.userEmail}), role: ${ctx.userRole}, wallet: Rs. ${ctx.walletBalancePkr ?? 0}.`
+        : 'The visitor is a GUEST (not signed in yet).';
 
       return [
-        'You are the friendly, concise customer support AI assistant for AuthPortal.',
+        'You are the helpful customer support AI assistant for Sahulat Services Marketplace.',
         authSummary,
         `Current frontend route: ${ctx.currentPage}.`,
         `Current request IP: ${ctx.requestIp}.`,
         '',
         'Guidelines:',
-        '- Use `get_account_profile` whenever a signed-in customer asks about their account details, first login time, last login time, or login IP.',
-        '- Use `check_email_registration` when a user asks whether an email address is already registered or helps troubleshoot signup/login.',
-        '- Use `search_support_faq` when asked about password rules, how login tracking works, cookies, or troubleshooting.',
-        '- Use `get_system_status` when asked about server/database connectivity, current time, or their current IP.',
-        '- Never invent timestamps, IP addresses, or account records—always call the appropriate tool first.',
-        '- Keep answers clear, accurate, and concise.',
+        '- Use `get_account_profile` for account details, wallet balance, role, or login timestamps/IP.',
+        '- Use `list_available_services` when asked what services Sahulat offers or their PKR price ranges.',
+        '- Use `lookup_booking` when asked about a booking tracking number like SH-2026-0001.',
+        '- Use `create_support_ticket` when a signed-in customer wants to file a support/refund issue.',
+        '- Use `check_email_registration` when troubleshooting whether an email is already registered.',
+        '- Use `search_support_faq` for platform rules (cancellation, refunds, verification, wallet idempotency).',
+        '- Use `get_system_status` for backend/MongoDB health or current IP.',
+        '- Never fabricate database IDs, timestamps, or prices—always call the relevant tool first.',
       ].join('\n');
     },
     tools: [
       getAccountProfileTool,
+      listAvailableServicesTool,
+      lookupBookingTool,
+      createSupportTicketTool,
       checkEmailRegistrationTool,
       searchSupportFaqTool,
       getSystemStatusTool,
