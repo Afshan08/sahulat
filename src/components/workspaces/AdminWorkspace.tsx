@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertCircle,
   BadgeCheck,
-  BarChart3,
-  Briefcase,
+
+
   Check,
   FileText,
   History,
@@ -11,7 +11,7 @@ import {
   MessageSquare,
   Plus,
   Search,
-  Wrench,
+ 
   X,
 } from 'lucide-react';
 import { BookingTimelineDialog } from '@/components/BookingTimelineDialog';

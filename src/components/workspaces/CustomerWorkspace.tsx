@@ -6,11 +6,10 @@ import {
   CreditCard,
   History,
   Loader2,
-  MapPin,
+  
   Receipt,
   Search,
   Star,
-  Wallet,
 } from 'lucide-react';
 import { BookingTimelineDialog } from '@/components/BookingTimelineDialog';
 import { PaymentReceiptDialog } from '@/components/PaymentReceiptDialog';

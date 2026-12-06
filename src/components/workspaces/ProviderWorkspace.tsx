@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BadgeCheck,
-  Briefcase,
-  Calendar,
   CheckCircle2,
   Clock,
   FileText,
