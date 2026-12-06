@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BadgeCheck,
@@ -46,7 +46,6 @@ type AdminTab = 'analytics' | 'bookings' | 'providers' | 'services';
 
 export function AdminWorkspace({
   activeTab,
-  onTabChange,
   onDataChanged,
 }: {
   activeTab?: AdminTab;
@@ -54,9 +53,9 @@ export function AdminWorkspace({
   onDataChanged?: () => void;
 }) {
   const { lastBookingEventAt } = useSocket();
-  const [internalTab, setInternalTab] = useState<AdminTab>('analytics');
-  const tab = activeTab ?? internalTab;
+  const tab = activeTab ?? 'analytics';
   const [filter, setFilter] = useState<StatusFilter>('All');
+  const [providerSearch, setProviderSearch] = useState('');
   const [providers, setProviders] = useState<ProviderProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +86,7 @@ export function AdminWorkspace({
     setError(null);
     try {
       const [provRes, analyticsRes, bookRes, svcRes] = await Promise.allSettled([
-        getAdminProvidersApi(filter === 'All' ? undefined : filter),
+        getAdminProvidersApi(),
         getAdminAnalyticsApi({
           area: analyticsArea.trim() || undefined,
           status: analyticsStatus || undefined,
@@ -130,7 +129,43 @@ export function AdminWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [filter, analyticsArea, analyticsStatus, bookingStatusFilter, bookingSearch]);
+  }, [analyticsArea, analyticsStatus, bookingStatusFilter, bookingSearch]);
+
+  const providerCounts = useMemo(() => {
+    const counts: Record<StatusFilter, number> = {
+      All: providers.length,
+      Pending: 0,
+      Verified: 0,
+      Rejected: 0,
+    };
+    for (const p of providers) {
+      counts[p.verificationStatus] += 1;
+    }
+    return counts;
+  }, [providers]);
+
+  const filteredProviders = useMemo(() => {
+    const q = providerSearch.trim().toLowerCase();
+    return providers.filter((p) => {
+      if (filter !== 'All' && p.verificationStatus !== filter) {
+        return false;
+      }
+      if (!q) return true;
+      const svc = typeof p.serviceId === 'object' ? p.serviceId : null;
+      const applicant = typeof p.userId === 'object' ? p.userId : null;
+      const haystack = [
+        p.providerName,
+        p.contactEmail,
+        applicant?.email ?? '',
+        p.category,
+        svc?.serviceName ?? '',
+        ...p.areasServed,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [providers, filter, providerSearch]);
 
   useEffect(() => {
     void loadProviders();
@@ -440,19 +475,30 @@ export function AdminWorkspace({
                 Review provider details and approve or reject applicants
               </CardDescription>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(['All', 'Pending', 'Verified', 'Rejected'] as StatusFilter[]).map(
-                (tab) => (
-                  <Button
-                    key={tab}
-                    size="sm"
-                    variant={filter === tab ? 'default' : 'outline'}
-                    onClick={() => setFilter(tab)}
-                  >
-                    {tab}
-                  </Button>
-                )
-              )}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  placeholder="Search provider, email, area..."
+                  className="h-8 w-52 pl-8 text-xs"
+                  value={providerSearch}
+                  onChange={(e) => setProviderSearch(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(['All', 'Pending', 'Verified', 'Rejected'] as StatusFilter[]).map(
+                  (statusTab) => (
+                    <Button
+                      key={statusTab}
+                      size="sm"
+                      variant={filter === statusTab ? 'default' : 'outline'}
+                      onClick={() => setFilter(statusTab)}
+                    >
+                      {statusTab} ({providerCounts[statusTab]})
+                    </Button>
+                  )
+                )}
+              </div>
             </div>
           </div>
         </CardHeader>
@@ -470,13 +516,14 @@ export function AdminWorkspace({
               <Loader2 className="h-4 w-4 animate-spin" />
               Loading provider applications...
             </div>
-          ) : providers.length === 0 ? (
+          ) : filteredProviders.length === 0 ? (
             <p className="py-6 text-sm text-muted-foreground">
-              No provider applications found for filter &ldquo;{filter}&rdquo;.
+              No provider applications found for filter &ldquo;{filter}&rdquo;
+              {providerSearch.trim() ? ` matching "${providerSearch.trim()}"` : ''}.
             </p>
           ) : (
             <div className="space-y-4">
-              {providers.map((provider) => {
+              {filteredProviders.map((provider) => {
                 const svc =
                   typeof provider.serviceId === 'object'
                     ? provider.serviceId
