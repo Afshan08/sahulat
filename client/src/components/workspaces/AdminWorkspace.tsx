@@ -2,12 +2,19 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BadgeCheck,
+  BarChart3,
+  Briefcase,
   Check,
   FileText,
+  History,
   Loader2,
+  MessageSquare,
   Plus,
+  Search,
+  Wrench,
   X,
 } from 'lucide-react';
+import { BookingTimelineDialog } from '@/components/BookingTimelineDialog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,26 +27,51 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useSocket } from '@/context/SocketContext';
 import {
   createServiceApi,
+  getAdminAnalyticsApi,
   getAdminProvidersApi,
+  getBookingsApi,
+  getServicesApi,
   verifyProviderApi,
+  type AdminAnalyticsResponse,
+  type BookingItem,
   type ProviderProfile,
+  type ServiceItem,
 } from '@/lib/api';
 
 type StatusFilter = 'All' | 'Pending' | 'Verified' | 'Rejected';
+type AdminTab = 'analytics' | 'bookings' | 'providers' | 'services';
 
 export function AdminWorkspace({
+  activeTab,
+  onTabChange,
   onDataChanged,
 }: {
+  activeTab?: AdminTab;
+  onTabChange?: (tab: AdminTab) => void;
   onDataChanged?: () => void;
 }) {
+  const { lastBookingEventAt } = useSocket();
+  const [internalTab, setInternalTab] = useState<AdminTab>('analytics');
+  const tab = activeTab ?? internalTab;
   const [filter, setFilter] = useState<StatusFilter>('All');
   const [providers, setProviders] = useState<ProviderProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionId, setActionId] = useState<string | null>(null);
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
+
+  // Analytics & bookings state
+  const [analytics, setAnalytics] = useState<AdminAnalyticsResponse | null>(null);
+  const [analyticsArea, setAnalyticsArea] = useState('');
+  const [analyticsStatus, setAnalyticsStatus] = useState('');
+  const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [bookingSearch, setBookingSearch] = useState('');
+  const [bookingStatusFilter, setBookingStatusFilter] = useState('');
+  const [timelineBookingId, setTimelineBookingId] = useState<string | null>(null);
+  const [services, setServices] = useState<ServiceItem[]>([]);
 
   // Add service form state
   const [category, setCategory] = useState('');
@@ -54,24 +86,42 @@ export function AdminWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const res = await getAdminProvidersApi(
-        filter === 'All' ? undefined : filter
-      );
-      setProviders(res.providers);
+      const [provRes, analyticsRes, bookRes, svcRes] = await Promise.all([
+        getAdminProvidersApi(filter === 'All' ? undefined : filter),
+        getAdminAnalyticsApi({
+          area: analyticsArea.trim() || undefined,
+          status: analyticsStatus || undefined,
+        }),
+        getBookingsApi({
+          status: bookingStatusFilter || undefined,
+          search: bookingSearch.trim() || undefined,
+        }),
+        getServicesApi(),
+      ]);
+      setProviders(provRes.providers);
+      setAnalytics(analyticsRes);
+      setBookings(bookRes.bookings);
+      setServices(svcRes.services);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Failed to load provider applications.'
+          : 'Failed to load admin workspace data.'
       );
     } finally {
       setLoading(false);
     }
-  }, [filter]);
+  }, [filter, analyticsArea, analyticsStatus, bookingStatusFilter, bookingSearch]);
 
   useEffect(() => {
     void loadProviders();
   }, [loadProviders]);
+
+  useEffect(() => {
+    if (lastBookingEventAt > 0) {
+      void loadProviders();
+    }
+  }, [lastBookingEventAt, loadProviders]);
 
   async function handleVerify(
     providerId: string,
@@ -115,6 +165,7 @@ export function AdminWorkspace({
       setCategory('');
       setServiceName('');
       setDescription('');
+      await loadProviders();
       onDataChanged?.();
     } catch (err) {
       setError(
@@ -127,7 +178,226 @@ export function AdminWorkspace({
 
   return (
     <div className="space-y-6">
-      <Card>
+
+      {tab === 'analytics' && analytics && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base">
+                    Marketplace Analytics
+                  </CardTitle>
+                  <CardDescription>
+                    Live MongoDB aggregations across bookings, categories, areas, and revenue
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Input
+                    placeholder="Filter area..."
+                    className="h-8 w-40 text-xs"
+                    value={analyticsArea}
+                    onChange={(e) => setAnalyticsArea(e.target.value)}
+                  />
+                  <select
+                    className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
+                    value={analyticsStatus}
+                    onChange={(e) => setAnalyticsStatus(e.target.value)}
+                  >
+                    <option value="">All Statuses</option>
+                    <option value="Requested">Requested</option>
+                    <option value="Accepted">Accepted</option>
+                    <option value="On the way">On the way</option>
+                    <option value="In Progress">In Progress</option>
+                    <option value="Completed">Completed</option>
+                    <option value="Cancelled">Cancelled</option>
+                  </select>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="grid gap-4 md:grid-cols-3">
+              <div className="rounded-lg border p-3 space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  By Status
+                </p>
+                {analytics.bookingsByStatus.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No bookings.</p>
+                ) : (
+                  analytics.bookingsByStatus.map((row) => (
+                    <div key={row.status} className="flex justify-between text-sm">
+                      <span>{row.status}</span>
+                      <span className="font-mono text-xs">
+                        {row.count} • Rs. {row.totalQuotedPkr.toLocaleString()}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="rounded-lg border p-3 space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  By Category
+                </p>
+                {analytics.bookingsByCategory.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No bookings.</p>
+                ) : (
+                  analytics.bookingsByCategory.map((row) => (
+                    <div key={row.category} className="flex justify-between text-sm">
+                      <span>{row.category}</span>
+                      <span className="font-mono text-xs">
+                        {row.count} • Rs. {row.totalQuotedPkr.toLocaleString()}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="rounded-lg border p-3 space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Top Areas
+                </p>
+                {analytics.bookingsByArea.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No bookings.</p>
+                ) : (
+                  analytics.bookingsByArea.map((row) => (
+                    <div key={row.area} className="flex justify-between text-sm">
+                      <span>{row.area}</span>
+                      <span className="font-mono text-xs">
+                        {row.count} • Rs. {row.totalQuotedPkr.toLocaleString()}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <MessageSquare className="h-4 w-4" />
+                Recent Customer Support Requests ({analytics.recentRequests.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {analytics.recentRequests.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No customer support requests submitted yet.
+                </p>
+              ) : (
+                analytics.recentRequests.map((req) => (
+                  <div key={req._id} className="rounded-lg border bg-white p-3 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-medium text-sm">{req.subject}</p>
+                      <div className="flex items-center gap-2">
+                        {req.ticketId && (
+                          <Badge variant="outline" className="font-mono text-xs">
+                            {req.ticketId}
+                          </Badge>
+                        )}
+                        {req.bookingTrackingId && (
+                          <Badge variant="outline" className="font-mono text-xs">
+                            {req.bookingTrackingId}
+                          </Badge>
+                        )}
+                        <Badge variant="secondary">{req.status}</Badge>
+                      </div>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {req.customerName} ({req.email}) •{' '}
+                      {new Date(req.submittedAt).toLocaleString()}
+                    </p>
+                    <p className="text-sm text-zinc-700">{req.message}</p>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'bookings' && (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-base">All Marketplace Bookings</CardTitle>
+                <CardDescription>
+                  Inspect customer bookings, payment states, and audit timelines
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    placeholder="Search ID or area..."
+                    className="h-8 w-44 pl-8 text-xs"
+                    value={bookingSearch}
+                    onChange={(e) => setBookingSearch(e.target.value)}
+                  />
+                </div>
+                <select
+                  className="h-8 rounded-md border border-input bg-transparent px-2 text-xs"
+                  value={bookingStatusFilter}
+                  onChange={(e) => setBookingStatusFilter(e.target.value)}
+                >
+                  <option value="">All Statuses</option>
+                  <option value="Requested">Requested</option>
+                  <option value="Accepted">Accepted</option>
+                  <option value="On the way">On the way</option>
+                  <option value="In Progress">In Progress</option>
+                  <option value="Completed">Completed</option>
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {bookings.length === 0 ? (
+              <p className="py-6 text-sm text-muted-foreground">
+                No bookings match the current filter.
+              </p>
+            ) : (
+              bookings.map((b) => (
+                <div
+                  key={b._id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-3"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold">
+                        {b.trackingNumber}
+                      </span>
+                      <Badge>{b.status}</Badge>
+                      <Badge variant="outline">{b.paymentStatus}</Badge>
+                    </div>
+                    <p className="text-sm font-medium">
+                      {b.serviceId?.serviceName || 'Service'} —{' '}
+                      {b.customerId?.name || 'Customer'} →{' '}
+                      {b.providerId?.providerName || 'Provider'}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {b.area} • {new Date(b.scheduledFor).toLocaleString()} • Rs.{' '}
+                      {b.quotedPricePkr.toLocaleString()}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setTimelineBookingId(b._id)}
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    Timeline
+                  </Button>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'providers' && (
+        <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -281,8 +551,11 @@ export function AdminWorkspace({
           )}
         </CardContent>
       </Card>
+      )}
 
-      <Card>
+      {tab === 'services' && (
+        <div className="space-y-6">
+          <Card>
         <CardHeader>
           <CardTitle className="text-base">Add Marketplace Service</CardTitle>
           <CardDescription>
@@ -358,6 +631,37 @@ export function AdminWorkspace({
           </CardContent>
         </form>
       </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Active Marketplace Services ({services.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2">
+              {services.map((svc) => (
+                <div key={svc._id} className="rounded-lg border bg-white p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-medium text-sm">{svc.serviceName}</p>
+                    <Badge variant="outline">{svc.category}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{svc.description}</p>
+                  <p className="text-xs font-mono">
+                    Rs. {svc.minPricePkr.toLocaleString()} – Rs.{' '}
+                    {svc.maxPricePkr.toLocaleString()}
+                  </p>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      <BookingTimelineDialog
+        bookingId={timelineBookingId}
+        open={Boolean(timelineBookingId)}
+        onOpenChange={(open) => !open && setTimelineBookingId(null)}
+      />
     </div>
   );
 }

@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "seed": "tsx src/scripts/seed.ts",
+    "import:clean": "tsx src/scripts/importCleanData.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

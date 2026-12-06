@@ -37,6 +37,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useSocket } from '@/context/SocketContext';
 import {
   createBookingApi,
+  createSupportRequestApi,
   getBookingsApi,
   getProviderAvailabilityApi,
   getServicesApi,
@@ -52,7 +53,7 @@ import {
   type ServiceItem,
 } from '@/lib/api';
 
-type CustomerTab = 'browse' | 'bookings' | 'wallet';
+type CustomerTab = 'browse' | 'bookings' | 'wallet' | 'support';
 
 function makeIdempotencyKey(bookingId: string): string {
   const rand =
@@ -62,15 +63,37 @@ function makeIdempotencyKey(bookingId: string): string {
   return `pay-${bookingId}-${rand}`;
 }
 
+const KNOWN_AREAS = [
+  'Clifton',
+  'DHA',
+  'DHA Phase 6',
+  'FB Area',
+  'Gulistan-e-Johar',
+  'Gulshan-e-Iqbal',
+  'Korangi',
+  'Lyari',
+  'Malir',
+  'Nazimabad',
+  'North Nazimabad',
+  'PECHS',
+  'Saddar',
+];
+
 export function CustomerWorkspace({
+  activeTab,
+  onTabChange,
   onDataChanged,
 }: {
+  activeTab?: CustomerTab;
+  onTabChange?: (tab: CustomerTab) => void;
   onDataChanged?: () => void;
 }) {
   const { user, refreshUser } = useAuth();
   const { lastBookingEventAt } = useSocket();
 
-  const [tab, setTab] = useState<CustomerTab>('browse');
+  const [internalTab, setInternalTab] = useState<CustomerTab>('browse');
+  const tab = activeTab ?? internalTab;
+  const setTab = onTabChange ?? setInternalTab;
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [providers, setProviders] = useState<ProviderProfile[]>([]);
   const [bookings, setBookings] = useState<BookingItem[]>([]);
@@ -80,7 +103,10 @@ export function CustomerWorkspace({
   const [payments, setPayments] = useState<PaymentReceipt[]>([]);
 
   const [selectedCategory, setSelectedCategory] = useState('');
+  const [selectedServiceId, setSelectedServiceId] = useState('');
   const [areaFilter, setAreaFilter] = useState('');
+  const [minPriceFilter, setMinPriceFilter] = useState('');
+  const [maxPriceFilter, setMaxPriceFilter] = useState('');
   const [searchText, setSearchText] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +140,12 @@ export function CustomerWorkspace({
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
 
+  // Support request form state
+  const [supportBookingId, setSupportBookingId] = useState('');
+  const [supportSubject, setSupportSubject] = useState('');
+  const [supportMessage, setSupportMessage] = useState('');
+  const [submittingSupport, setSubmittingSupport] = useState(false);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -122,6 +154,7 @@ export function CustomerWorkspace({
         getServicesApi(),
         getVerifiedProvidersApi({
           category: selectedCategory || undefined,
+          serviceId: selectedServiceId || undefined,
           area: areaFilter.trim() || undefined,
           search: searchText.trim() || undefined,
         }),
@@ -140,7 +173,7 @@ export function CustomerWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [selectedCategory, areaFilter, searchText]);
+  }, [selectedCategory, selectedServiceId, areaFilter, searchText]);
 
   useEffect(() => {
     void loadAll();
@@ -150,14 +183,46 @@ export function CustomerWorkspace({
   useEffect(() => {
     if (lastBookingEventAt > 0) {
       void loadAll();
+      void refreshUser();
       onDataChanged?.();
     }
-  }, [lastBookingEventAt, loadAll, onDataChanged]);
+  }, [lastBookingEventAt, loadAll, refreshUser, onDataChanged]);
 
   const categories = useMemo(
     () => Array.from(new Set(services.map((s) => s.category))),
     [services]
   );
+
+  const visibleServices = useMemo(
+    () =>
+      selectedCategory
+        ? services.filter((s) => s.category === selectedCategory)
+        : services,
+    [services, selectedCategory]
+  );
+
+  const areaOptions = useMemo(() => {
+    const set = new Set<string>(KNOWN_AREAS);
+    providers.forEach((p) => p.areasServed.forEach((a) => set.add(a)));
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [providers]);
+
+  const filteredProviders = useMemo(() => {
+    const minP = minPriceFilter ? Number(minPriceFilter) : null;
+    const maxP = maxPriceFilter ? Number(maxPriceFilter) : null;
+    if (minP === null && maxP === null) return providers;
+    return providers.filter((p) => {
+      const svc = typeof p.serviceId === 'object' ? p.serviceId : null;
+      if (!svc) return true;
+      if (minP !== null && !Number.isNaN(minP) && svc.maxPricePkr < minP) {
+        return false;
+      }
+      if (maxP !== null && !Number.isNaN(maxP) && svc.minPricePkr > maxP) {
+        return false;
+      }
+      return true;
+    });
+  }, [providers, minPriceFilter, maxPriceFilter]);
 
   async function openBookingModal(provider: ProviderProfile) {
     setBookingProvider(provider);
@@ -274,34 +339,35 @@ export function CustomerWorkspace({
     }
   }
 
+  async function handleSubmitSupport(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!user) return;
+    setError(null);
+    setStatusMessage(null);
+    setSubmittingSupport(true);
+    try {
+      const res = await createSupportRequestApi({
+        customerName: user.name,
+        email: user.email,
+        bookingTrackingId: supportBookingId.trim() || undefined,
+        subject: supportSubject,
+        message: supportMessage,
+      });
+      setStatusMessage(res.message);
+      setSupportBookingId('');
+      setSupportSubject('');
+      setSupportMessage('');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to submit support request.'
+      );
+    } finally {
+      setSubmittingSupport(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant={tab === 'browse' ? 'default' : 'outline'}
-            onClick={() => setTab('browse')}
-          >
-            Browse &amp; Book
-          </Button>
-          <Button
-            size="sm"
-            variant={tab === 'bookings' ? 'default' : 'outline'}
-            onClick={() => setTab('bookings')}
-          >
-            My Bookings ({bookings.length})
-          </Button>
-          <Button
-            size="sm"
-            variant={tab === 'wallet' ? 'default' : 'outline'}
-            onClick={() => setTab('wallet')}
-          >
-            <Wallet className="h-4 w-4" />
-            Wallet (Rs. {walletBalance.toLocaleString()})
-          </Button>
-        </div>
-      </div>
 
       {error && (
         <Alert variant="destructive">
@@ -327,44 +393,135 @@ export function CustomerWorkspace({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant={selectedCategory === '' ? 'default' : 'outline'}
-                onClick={() => setSelectedCategory('')}
-              >
-                All Categories
-              </Button>
-              {categories.map((cat) => (
-                <Button
-                  key={cat}
-                  size="sm"
-                  variant={selectedCategory === cat ? 'default' : 'outline'}
-                  onClick={() => setSelectedCategory(cat)}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="filter-cat" className="text-xs">
+                  Category
+                </Label>
+                <select
+                  id="filter-cat"
+                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={selectedCategory}
+                  onChange={(e) => {
+                    setSelectedCategory(e.target.value);
+                    setSelectedServiceId('');
+                  }}
                 >
-                  {cat}
-                </Button>
-              ))}
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="relative">
-                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Search provider or service..."
-                  className="pl-9"
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                />
+                  <option value="">All Categories</option>
+                  {categories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="relative">
-                <MapPin className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Filter by area (e.g. Clifton, DHA)..."
-                  className="pl-9"
+
+              <div className="space-y-1.5">
+                <Label htmlFor="filter-svc" className="text-xs">
+                  Service Type
+                </Label>
+                <select
+                  id="filter-svc"
+                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={selectedServiceId}
+                  onChange={(e) => setSelectedServiceId(e.target.value)}
+                >
+                  <option value="">All Services</option>
+                  {visibleServices.map((svc) => (
+                    <option key={svc._id} value={svc._id}>
+                      {svc.serviceName} (Rs. {svc.minPricePkr.toLocaleString()}–
+                      {svc.maxPricePkr.toLocaleString()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="filter-area" className="text-xs">
+                  Location (Area)
+                </Label>
+                <select
+                  id="filter-area"
+                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   value={areaFilter}
                   onChange={(e) => setAreaFilter(e.target.value)}
+                >
+                  <option value="">All Locations</option>
+                  {areaOptions.map((area) => (
+                    <option key={area} value={area}>
+                      {area}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="filter-min-price" className="text-xs">
+                  Min Price (PKR)
+                </Label>
+                <Input
+                  id="filter-min-price"
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 1000"
+                  value={minPriceFilter}
+                  onChange={(e) => setMinPriceFilter(e.target.value)}
                 />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="filter-max-price" className="text-xs">
+                  Max Price (PKR)
+                </Label>
+                <Input
+                  id="filter-max-price"
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 5000"
+                  value={maxPriceFilter}
+                  onChange={(e) => setMaxPriceFilter(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="filter-search" className="text-xs">
+                  Search Provider
+                </Label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      id="filter-search"
+                      placeholder="Provider name..."
+                      className="pl-9"
+                      value={searchText}
+                      onChange={(e) => setSearchText(e.target.value)}
+                    />
+                  </div>
+                  {(selectedCategory ||
+                    selectedServiceId ||
+                    areaFilter ||
+                    minPriceFilter ||
+                    maxPriceFilter ||
+                    searchText) && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-9"
+                      onClick={() => {
+                        setSelectedCategory('');
+                        setSelectedServiceId('');
+                        setAreaFilter('');
+                        setMinPriceFilter('');
+                        setMaxPriceFilter('');
+                        setSearchText('');
+                      }}
+                    >
+                      Reset
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -373,13 +530,13 @@ export function CustomerWorkspace({
                 <Loader2 className="h-4 w-4 animate-spin" />
                 Loading verified providers...
               </div>
-            ) : providers.length === 0 ? (
+            ) : filteredProviders.length === 0 ? (
               <p className="py-6 text-sm text-muted-foreground">
                 No verified providers match your current filters.
               </p>
             ) : (
               <div className="grid gap-4 md:grid-cols-2">
-                {providers.map((provider) => {
+                {filteredProviders.map((provider) => {
                   const svc =
                     typeof provider.serviceId === 'object'
                       ? provider.serviceId
@@ -525,8 +682,9 @@ export function CustomerWorkspace({
                         </Button>
                       )}
 
-                    {(b.status === 'Requested' || b.status === 'Accepted') && (
-                      <Button
+                    {(b.status === 'Requested' || b.status === 'Accepted') &&
+                      b.paymentStatus !== 'Paid' && (
+                        <Button
                         size="sm"
                         variant="destructive"
                         onClick={() => void handleCancelBooking(b._id)}
@@ -652,13 +810,23 @@ export function CustomerWorkspace({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="book-area">Area</Label>
-                <Input
+                <Label htmlFor="book-area">Location (Area)</Label>
+                <select
                   id="book-area"
                   required
+                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   value={bookingArea}
                   onChange={(e) => setBookingArea(e.target.value)}
-                />
+                >
+                  {(bookingProvider?.areasServed.length
+                    ? bookingProvider.areasServed
+                    : areaOptions
+                  ).map((area) => (
+                    <option key={area} value={area}>
+                      {area}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="book-price">Quoted Price (PKR)</Label>
@@ -764,6 +932,66 @@ export function CustomerWorkspace({
         onOpenChange={(open) => !open && setActiveReceipt(null)}
         idempotentReplay={receiptReplay}
       />
+
+      {tab === 'support' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Submit Support Request</CardTitle>
+            <CardDescription>
+              Need help with a booking, refund, or provider? Send a ticket to Sahulat support.
+            </CardDescription>
+          </CardHeader>
+          <form onSubmit={handleSubmitSupport}>
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="sup-booking">Related Booking (optional)</Label>
+                  <select
+                    id="sup-booking"
+                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    value={supportBookingId}
+                    onChange={(e) => setSupportBookingId(e.target.value)}
+                  >
+                    <option value="">General Inquiry (no specific booking)</option>
+                    {bookings.map((b) => (
+                      <option key={b._id} value={b.trackingNumber}>
+                        {b.trackingNumber} — {b.serviceId?.serviceName || 'Service'} ({b.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="sup-subject">Subject</Label>
+                  <Input
+                    id="sup-subject"
+                    required
+                    minLength={3}
+                    placeholder="Issue with service or refund"
+                    value={supportSubject}
+                    onChange={(e) => setSupportSubject(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="sup-message">Message</Label>
+                <textarea
+                  id="sup-message"
+                  rows={4}
+                  required
+                  minLength={5}
+                  placeholder="Describe your issue in detail..."
+                  className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={supportMessage}
+                  onChange={(e) => setSupportMessage(e.target.value)}
+                />
+              </div>
+              <Button type="submit" disabled={submittingSupport}>
+                {submittingSupport ? 'Submitting...' : 'Submit Support Request'}
+              </Button>
+            </CardContent>
+          </form>
+        </Card>
+      )}
     </div>
   );
 }

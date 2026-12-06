@@ -213,25 +213,22 @@ export function getMyProviderProfileApi(): Promise<{
   return request<{ provider: ProviderProfile | null }>('/api/providers/me');
 }
 
-export async function submitProviderApplicationApi(
-  formData: FormData
-): Promise<{ message: string; provider: ProviderProfile }> {
-  const response = await fetch(`${API_BASE}/api/providers/apply`, {
-    method: 'POST',
-    credentials: 'include',
-    body: formData,
-  });
-
-  const data = (await response.json().catch(() => ({}))) as {
-    message?: string;
-    provider?: ProviderProfile;
-  };
-
-  if (!response.ok || !data.provider) {
-    throw new Error(data.message || 'Failed to submit provider application.');
-  }
-
-  return { message: data.message || 'Submitted.', provider: data.provider };
+export function submitProviderApplicationApi(payload: {
+  providerName: string;
+  serviceId: string;
+  areasServed: string;
+  yearsExperience: number;
+  contactPhone: string;
+  contactEmail: string;
+  description: string;
+}): Promise<{ message: string; provider: ProviderProfile }> {
+  return request<{ message: string; provider: ProviderProfile }>(
+    '/api/providers/apply',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export function getAdminProvidersApi(
@@ -395,6 +392,7 @@ export interface AdminAnalyticsResponse {
   }>;
   recentRequests: Array<{
     _id: string;
+    ticketId?: string;
     customerName: string;
     email: string;
     bookingTrackingId: string | null;
@@ -550,6 +548,19 @@ export function getAdminAnalyticsApi(params?: {
   if (params?.status) qs.set('status', params.status);
   const query = qs.toString() ? `?${qs.toString()}` : '';
   return request<AdminAnalyticsResponse>(`/api/admin/analytics${query}`);
+}
+
+export function createSupportRequestApi(payload: {
+  customerName: string;
+  email: string;
+  bookingTrackingId?: string;
+  subject: string;
+  message: string;
+}): Promise<{ message: string }> {
+  return request<{ message: string }>('/api/admin/support-requests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export interface ChatReplyResponse {

@@ -2,20 +2,14 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import {
-  isCloudinaryConfigured,
-  uploadDocumentToCloudinary,
-} from '../config/cloudinary.js';
-import {
   requireAuth,
   requireRole,
   type AuthenticatedRequest,
 } from '../middleware/authMiddleware.js';
-import { uploadProviderDocuments } from '../middleware/uploadMiddleware.js';
 import {
   Availability,
   Provider,
   Service,
-  type IProviderDocument,
 } from '../models/index.js';
 import { createAndEmitNotification } from '../realtime/socket.js';
 
@@ -146,13 +140,12 @@ router.get(
 );
 
 /**
- * Provider submits or updates their onboarding application with Multer + Cloudinary documents.
+ * Provider submits or updates their onboarding application.
  */
 router.post(
   '/apply',
   requireAuth,
   requireRole('provider'),
-  uploadProviderDocuments,
   async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = applySchema.safeParse(req.body);
@@ -181,35 +174,6 @@ router.post(
         return;
       }
 
-      const files = (req.files as Express.Multer.File[] | undefined) || [];
-      const existingProvider = await Provider.findOne({
-        userId: req.currentUser!._id,
-      });
-
-      if (files.length === 0 && (!existingProvider || existingProvider.documents.length === 0)) {
-        res.status(400).json({
-          message: 'Please upload at least one verification document (ID or certificate).',
-        });
-        return;
-      }
-
-      if (files.length > 0 && !isCloudinaryConfigured()) {
-        res.status(503).json({
-          message:
-            'Cloudinary is not configured. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET to server/.env to store uploaded documents.',
-        });
-        return;
-      }
-
-      const uploadedDocs: IProviderDocument[] = await Promise.all(
-        files.map((file) => uploadDocumentToCloudinary(file))
-      );
-
-      const combinedDocuments = [
-        ...(existingProvider?.documents ?? []),
-        ...uploadedDocs,
-      ];
-
       const provider = await Provider.findOneAndUpdate(
         { userId: req.currentUser!._id },
         {
@@ -222,7 +186,6 @@ router.post(
             description: parsed.data.description,
             contactPhone: parsed.data.contactPhone,
             contactEmail: parsed.data.contactEmail,
-            documents: combinedDocuments,
             verificationStatus: 'Pending',
             rejectionReason: null,
             reviewedBy: null,

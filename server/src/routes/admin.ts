@@ -12,6 +12,7 @@ import {
   Provider,
   Service,
   User,
+  generateSupportTicketId,
 } from '../models/index.js';
 
 const router = Router();
@@ -175,7 +176,10 @@ router.post(
         bookingId = booking?._id ?? null;
       }
 
+      const ticketId = await generateSupportTicketId();
+
       const ticket = await CustomerRequest.create({
+        ticketId,
         customerName: parsed.data.customerName,
         email: parsed.data.email,
         bookingTrackingId: parsed.data.bookingTrackingId || null,
@@ -187,7 +191,7 @@ router.post(
       });
 
       res.status(201).json({
-        message: 'Customer support request submitted.',
+        message: `Support request ${ticketId} submitted.`,
         request: ticket,
       });
     } catch (err) {

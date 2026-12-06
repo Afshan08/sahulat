@@ -16,6 +16,7 @@ import {
   Provider,
   Review,
   Service,
+  User,
   generateBookingTrackingNumber,
   type BookingStatus,
 } from '../models/index.js';
@@ -363,6 +364,13 @@ router.patch(
       }
 
       if (req.userRole === 'customer') {
+        if (newStatus === 'Cancelled' && booking.paymentStatus === 'Paid') {
+          res.status(400).json({
+            message:
+              'Paid bookings cannot be cancelled by the customer. If the provider cancels, your payment is automatically refunded to your wallet.',
+          });
+          return;
+        }
         const customerAllowed =
           newStatus === 'Cancelled' &&
           (oldStatus === 'Requested' || oldStatus === 'Accepted');
@@ -383,6 +391,23 @@ router.patch(
           }.`,
         });
         return;
+      }
+
+      let refundedAmountPkr = 0;
+      if (newStatus === 'Cancelled' && booking.paymentStatus === 'Paid') {
+        const succeededPayment = await Payment.findOne({
+          bookingId: booking._id,
+          status: 'Succeeded',
+        });
+        if (succeededPayment) {
+          await User.findByIdAndUpdate(booking.customerId, {
+            $inc: { walletBalancePkr: succeededPayment.amountPkr },
+          });
+          succeededPayment.status = 'Refunded';
+          await succeededPayment.save();
+          refundedAmountPkr = succeededPayment.amountPkr;
+        }
+        booking.paymentStatus = 'Refunded';
       }
 
       booking.status = newStatus;
@@ -413,7 +438,10 @@ router.patch(
           recipientId: recipientUserId,
           type: 'BOOKING_STATUS_CHANGED',
           title: `Booking ${booking.trackingNumber} Updated`,
-          message: `Status changed from "${oldStatus}" to "${newStatus}".`,
+          message:
+            refundedAmountPkr > 0
+              ? `Booking cancelled. Rs. ${refundedAmountPkr.toLocaleString()} has been refunded to your Sahulat Wallet.`
+              : `Status changed from "${oldStatus}" to "${newStatus}".`,
           relatedBookingId: booking._id,
         });
       }

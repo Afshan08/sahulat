@@ -1,8 +1,10 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
+import { getNextSequence } from './Counter.js';
 
 export type CustomerRequestStatus = 'Open' | 'In Review' | 'Resolved';
 
 export interface ICustomerRequest extends Document {
+  ticketId: string;
   customerName: string;
   email: string;
   bookingTrackingId: string | null;
@@ -18,6 +20,12 @@ export interface ICustomerRequest extends Document {
 
 const customerRequestSchema = new Schema<ICustomerRequest>(
   {
+    ticketId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+    },
     customerName: {
       type: String,
       required: true,
@@ -74,6 +82,11 @@ const customerRequestSchema = new Schema<ICustomerRequest>(
     timestamps: true,
   }
 );
+
+export async function generateSupportTicketId(): Promise<string> {
+  const seq = await getNextSequence('supportTicket', 1000);
+  return `SUP-${seq}`;
+}
 
 export const CustomerRequest = mongoose.model<ICustomerRequest>(
   'CustomerRequest',

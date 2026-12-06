@@ -2,11 +2,18 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BadgeCheck,
+  Briefcase,
+  Calendar,
   CheckCircle2,
+  Clock,
   FileText,
+  History,
   Loader2,
+  MapPin,
+  Plus,
   Upload,
 } from 'lucide-react';
+import { BookingTimelineDialog } from '@/components/BookingTimelineDialog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,27 +27,76 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/context/AuthContext';
+import { useSocket } from '@/context/SocketContext';
 import {
+  addMyAvailabilityApi,
+  getBookingsApi,
+  getMyAvailabilityApi,
   getMyProviderProfileApi,
   getServicesApi,
   submitProviderApplicationApi,
+  updateBookingStatusApi,
+  type AvailabilitySlot,
+  type BookingItem,
+  type BookingStatus,
   type ProviderProfile,
   type ServiceItem,
 } from '@/lib/api';
 
+type ProviderTab = 'jobs' | 'availability' | 'profile';
+
+const PROVIDER_NEXT_ACTIONS: Partial<
+  Record<BookingStatus, Array<{ status: BookingStatus; label: string; variant?: 'default' | 'outline' | 'destructive' }>>
+> = {
+  Requested: [
+    { status: 'Accepted', label: 'Accept Job', variant: 'default' },
+    { status: 'Cancelled', label: 'Decline', variant: 'destructive' },
+  ],
+  Accepted: [
+    { status: 'On the way', label: 'On the Way', variant: 'default' },
+    { status: 'Cancelled', label: 'Cancel', variant: 'destructive' },
+  ],
+  'On the way': [
+    { status: 'In Progress', label: 'Start Work', variant: 'default' },
+    { status: 'Cancelled', label: 'Cancel', variant: 'destructive' },
+  ],
+  'In Progress': [
+    { status: 'Completed', label: 'Mark Completed', variant: 'default' },
+  ],
+};
+
 export function ProviderWorkspace({
+  activeTab,
+  onTabChange,
   onApplicationUpdated,
 }: {
+  activeTab?: ProviderTab;
+  onTabChange?: (tab: ProviderTab) => void;
   onApplicationUpdated?: () => void;
 }) {
   const { user } = useAuth();
+  const { lastBookingEventAt } = useSocket();
 
+  const [internalTab, setInternalTab] = useState<ProviderTab>('jobs');
+  const tab = activeTab ?? internalTab;
+  const setTab = onTabChange ?? setInternalTab;
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [profile, setProfile] = useState<ProviderProfile | null>(null);
+  const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [slots, setSlots] = useState<AvailabilitySlot[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [updatingBookingId, setUpdatingBookingId] = useState<string | null>(null);
+  const [timelineBookingId, setTimelineBookingId] = useState<string | null>(null);
+
+  // Availability form
+  const [slotDate, setSlotDate] = useState(() =>
+    new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  );
+  const [slotTime, setSlotTime] = useState('10:00-12:00');
+  const [addingSlot, setAddingSlot] = useState(false);
 
   const [providerName, setProviderName] = useState(user?.name || '');
   const [serviceId, setServiceId] = useState('');
@@ -49,18 +105,24 @@ export function ProviderWorkspace({
   const [contactPhone, setContactPhone] = useState(user?.phone || '');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
   const [description, setDescription] = useState('');
-  const [files, setFiles] = useState<FileList | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [svcRes, profRes] = await Promise.all([
+      const [svcRes, profRes, bookRes, availRes] = await Promise.all([
         getServicesApi(),
         getMyProviderProfileApi(),
+        getBookingsApi(),
+        getMyAvailabilityApi().catch(() => ({ slots: [] as AvailabilitySlot[] })),
       ]);
       setServices(svcRes.services);
       const existing = profRes.provider;
       setProfile(existing);
+      setBookings(bookRes.bookings);
+      setSlots(availRes.slots);
+      if (!existing && !activeTab) {
+        setTab('profile');
+      }
 
       if (existing) {
         setProviderName(existing.providerName);
@@ -90,6 +152,48 @@ export function ProviderWorkspace({
     void loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    if (lastBookingEventAt > 0) {
+      void loadData();
+      onApplicationUpdated?.();
+    }
+  }, [lastBookingEventAt, loadData, onApplicationUpdated]);
+
+  async function handleStatusTransition(bookingId: string, status: BookingStatus) {
+    setError(null);
+    setSuccess(null);
+    setUpdatingBookingId(bookingId);
+    try {
+      const res = await updateBookingStatusApi(bookingId, {
+        status,
+        note: `Updated to ${status} by provider`,
+      });
+      setSuccess(res.message);
+      await loadData();
+      onApplicationUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update job status.');
+    } finally {
+      setUpdatingBookingId(null);
+    }
+  }
+
+  async function handleAddSlot(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+    setAddingSlot(true);
+    try {
+      await addMyAvailabilityApi({ date: slotDate, slot: slotTime });
+      setSuccess(`Added availability slot ${slotDate} (${slotTime}).`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add availability slot.');
+    } finally {
+      setAddingSlot(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
@@ -100,27 +204,19 @@ export function ProviderWorkspace({
       return;
     }
 
-    const formData = new FormData();
-    formData.append('providerName', providerName);
-    formData.append('serviceId', serviceId);
-    formData.append('areasServed', areasServed);
-    formData.append('yearsExperience', yearsExperience);
-    formData.append('contactPhone', contactPhone);
-    formData.append('contactEmail', contactEmail);
-    formData.append('description', description);
-
-    if (files) {
-      Array.from(files).forEach((file) => {
-        formData.append('documents', file);
-      });
-    }
-
     setSubmitting(true);
     try {
-      const res = await submitProviderApplicationApi(formData);
+      const res = await submitProviderApplicationApi({
+        providerName,
+        serviceId,
+        areasServed,
+        yearsExperience: Number(yearsExperience),
+        contactPhone,
+        contactEmail,
+        description,
+      });
       setProfile(res.provider);
       setSuccess(res.message);
-      setFiles(null);
       onApplicationUpdated?.();
     } catch (err) {
       setError(
@@ -144,7 +240,187 @@ export function ProviderWorkspace({
 
   return (
     <div className="space-y-6">
-      {profile && (
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      {success && (
+        <Alert>
+          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          <AlertDescription>{success}</AlertDescription>
+        </Alert>
+      )}
+
+      {tab === 'jobs' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Assigned Bookings</CardTitle>
+            <CardDescription>
+              Accept incoming requests and update job progress in real time
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {bookings.length === 0 ? (
+              <p className="py-6 text-sm text-muted-foreground">
+                No jobs assigned yet. Once verified, customers can book your services.
+              </p>
+            ) : (
+              bookings.map((booking) => {
+                const actions = PROVIDER_NEXT_ACTIONS[booking.status] ?? [];
+                return (
+                  <div
+                    key={booking._id}
+                    className="rounded-lg border bg-white p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-semibold">
+                            {booking.trackingNumber}
+                          </span>
+                          <Badge>{booking.status}</Badge>
+                          <Badge variant="outline">{booking.paymentStatus}</Badge>
+                        </div>
+                        <p className="mt-1 font-medium">
+                          {booking.serviceId?.serviceName || 'Service'} —{' '}
+                          {booking.customerId?.name || 'Customer'}
+                        </p>
+                        <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-3 mt-1">
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="h-3.5 w-3.5" />
+                            {booking.area} — {booking.address}
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="h-3.5 w-3.5" />
+                            {new Date(booking.scheduledFor).toLocaleString()}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-sm font-semibold">
+                          Rs. {booking.quotedPricePkr.toLocaleString()}
+                        </p>
+                        {booking.customerId?.phone && (
+                          <p className="text-xs text-muted-foreground">
+                            {booking.customerId.phone}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {booking.notes && (
+                      <p className="text-xs text-muted-foreground rounded bg-zinc-50 px-2.5 py-1.5">
+                        Note: {booking.notes}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {actions.map((action) => (
+                        <Button
+                          key={action.status}
+                          size="sm"
+                          variant={action.variant ?? 'default'}
+                          disabled={updatingBookingId === booking._id}
+                          onClick={() =>
+                            void handleStatusTransition(booking._id, action.status)
+                          }
+                        >
+                          {action.label}
+                        </Button>
+                      ))}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setTimelineBookingId(booking._id)}
+                      >
+                        <History className="h-3.5 w-3.5" />
+                        Timeline
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'availability' && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Add Availability Slot</CardTitle>
+              <CardDescription>
+                Publish open time windows so customers can book your schedule
+              </CardDescription>
+            </CardHeader>
+            <form onSubmit={handleAddSlot}>
+              <CardContent className="flex flex-wrap items-end gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="slot-date">Date</Label>
+                  <Input
+                    id="slot-date"
+                    type="date"
+                    required
+                    value={slotDate}
+                    onChange={(e) => setSlotDate(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="slot-time">Time Slot</Label>
+                  <Input
+                    id="slot-time"
+                    placeholder="10:00-12:00"
+                    required
+                    value={slotTime}
+                    onChange={(e) => setSlotTime(e.target.value)}
+                  />
+                </div>
+                <Button type="submit" size="sm" disabled={addingSlot}>
+                  <Plus className="h-4 w-4" />
+                  {addingSlot ? 'Adding...' : 'Add Slot'}
+                </Button>
+              </CardContent>
+            </form>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Published Slots</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {slots.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No availability slots added yet.
+                </p>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {slots.map((s) => (
+                    <div
+                      key={s._id}
+                      className="flex items-center justify-between rounded-md border bg-white px-3 py-2 text-sm"
+                    >
+                      <div>
+                        <p className="font-medium">{s.date}</p>
+                        <p className="text-xs text-muted-foreground">{s.slot}</p>
+                      </div>
+                      <Badge variant={s.isBooked ? 'secondary' : 'outline'}>
+                        {s.isBooked ? 'Booked' : 'Open'}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'profile' && profile && (
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -211,15 +487,16 @@ export function ProviderWorkspace({
         </Card>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">
-            {profile
-              ? 'Update / Resubmit Provider Application'
-              : 'Submit Provider Onboarding Application'}
-          </CardTitle>
+      {tab === 'profile' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              {profile
+                ? 'Update / Resubmit Provider Application'
+                : 'Submit Provider Onboarding Application'}
+            </CardTitle>
           <CardDescription>
-            Upload ID or trade certificates (JPEG, PNG, WEBP, or PDF, up to 5MB each)
+            Submit your business details, service category, and areas served for admin verification
           </CardDescription>
         </CardHeader>
 
@@ -332,24 +609,11 @@ export function ProviderWorkspace({
               />
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="prov-docs">
-                Verification Documents {profile?.documents.length ? '(optional to add more)' : '(required)'}
-              </Label>
-              <Input
-                id="prov-docs"
-                type="file"
-                multiple
-                accept=".jpg,.jpeg,.png,.webp,.pdf"
-                onChange={(e) => setFiles(e.target.files)}
-              />
-            </div>
-
             <Button type="submit" disabled={submitting}>
               {submitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Uploading &amp; submitting...
+                  Submitting...
                 </>
               ) : (
                 <>
@@ -361,6 +625,13 @@ export function ProviderWorkspace({
           </CardContent>
         </form>
       </Card>
+      )}
+
+      <BookingTimelineDialog
+        bookingId={timelineBookingId}
+        open={Boolean(timelineBookingId)}
+        onOpenChange={(open) => !open && setTimelineBookingId(null)}
+      />
     </div>
   );
 }
