@@ -1,0 +1,35 @@
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { createApp } from './app.js';
+import { connectDatabase } from './config/db.js';
+
+dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)) });
+
+const PORT = Number(process.env.PORT) || 5000;
+const MONGODB_URI = process.env.MONGODB_URI?.trim();
+
+async function startServer() {
+  if (!MONGODB_URI) {
+    console.error(
+      'Missing MONGODB_URI in server/.env. Add your MongoDB connection string before starting the server.'
+    );
+    process.exit(1);
+  }
+
+  const app = createApp();
+
+  // Start HTTP server immediately so frontend proxy requests don't hit ECONNREFUSED while Atlas connects
+  app.listen(PORT, () => {
+    console.log(`Express auth server listening on http://localhost:${PORT}`);
+  });
+
+  try {
+    await connectDatabase(MONGODB_URI);
+    console.log('Connected to MongoDB');
+  } catch (err) {
+    console.error('Failed to connect to MongoDB:', err);
+    process.exit(1);
+  }
+}
+
+startServer();

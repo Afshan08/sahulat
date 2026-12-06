@@ -1,0 +1,45 @@
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import mongoose from 'mongoose';
+import authRoutes from './routes/auth.js';
+import chatRoutes from './routes/chat.js';
+import providersRoutes from './routes/providers.js';
+import rolesRoutes from './routes/roles.js';
+import servicesRoutes from './routes/services.js';
+
+export function createApp() {
+  const app = express();
+
+  // Trust reverse proxy headers so req.ip reflects the true client IP
+  app.set('trust proxy', true);
+
+  app.use(
+    cors({
+      origin: process.env.CLIENT_URL || 'http://localhost:5173',
+      credentials: true,
+    })
+  );
+  app.use(express.json());
+  app.use(cookieParser());
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    });
+  });
+
+  app.use('/api/auth', authRoutes);
+  app.use('/api/chat', chatRoutes);
+  app.use('/api/services', servicesRoutes);
+  app.use('/api/providers', providersRoutes);
+  app.use('/api', rolesRoutes);
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('Unhandled server error:', err);
+    res.status(500).json({ message: 'Internal server error.' });
+  });
+
+  return app;
+}

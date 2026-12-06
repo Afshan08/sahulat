@@ -1,0 +1,81 @@
+import mongoose, { Document, Schema, Types } from 'mongoose';
+
+export type CustomerRequestStatus = 'Open' | 'In Review' | 'Resolved';
+
+export interface ICustomerRequest extends Document {
+  customerName: string;
+  email: string;
+  bookingTrackingId: string | null;
+  bookingId: Types.ObjectId | null;
+  userId: Types.ObjectId | null;
+  subject: string;
+  message: string;
+  status: CustomerRequestStatus;
+  submittedAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const customerRequestSchema = new Schema<ICustomerRequest>(
+  {
+    customerName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    email: {
+      type: String,
+      required: true,
+      lowercase: true,
+      trim: true,
+    },
+    bookingTrackingId: {
+      type: String,
+      default: null,
+      trim: true,
+      index: true,
+    },
+    bookingId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Booking',
+      default: null,
+    },
+    userId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
+    subject: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 200,
+    },
+    message: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 3000,
+    },
+    status: {
+      type: String,
+      enum: ['Open', 'In Review', 'Resolved'],
+      default: 'Open',
+      index: true,
+    },
+    submittedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  {
+    collection: 'customerRequests',
+    timestamps: true,
+  }
+);
+
+export const CustomerRequest = mongoose.model<ICustomerRequest>(
+  'CustomerRequest',
+  customerRequestSchema
+);
