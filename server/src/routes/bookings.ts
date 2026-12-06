@@ -287,6 +287,14 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res, next) => {
       ];
     }
 
+    const rawLimit = Number(req.query.limit);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(rawLimit, 500)
+        : role === 'admin'
+        ? 100
+        : 200;
+
     const bookings = await Booking.find(filter)
       .populate('customerId', 'name email phone area city')
       .populate({
@@ -295,7 +303,8 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res, next) => {
           'providerName category contactPhone verificationStatus userId ratingAvg',
       })
       .populate('serviceId', 'category serviceName minPricePkr maxPricePkr')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .limit(limit);
 
     res.json({ bookings });
   } catch (err) {

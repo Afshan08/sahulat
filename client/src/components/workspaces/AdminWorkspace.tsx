@@ -86,7 +86,7 @@ export function AdminWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const [provRes, analyticsRes, bookRes, svcRes] = await Promise.all([
+      const [provRes, analyticsRes, bookRes, svcRes] = await Promise.allSettled([
         getAdminProvidersApi(filter === 'All' ? undefined : filter),
         getAdminAnalyticsApi({
           area: analyticsArea.trim() || undefined,
@@ -98,16 +98,35 @@ export function AdminWorkspace({
         }),
         getServicesApi(),
       ]);
-      setProviders(provRes.providers);
-      setAnalytics(analyticsRes);
-      setBookings(bookRes.bookings);
-      setServices(svcRes.services);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to load admin workspace data.'
-      );
+
+      const errors: string[] = [];
+      if (provRes.status === 'fulfilled') {
+        setProviders(provRes.value.providers);
+      } else {
+        errors.push(provRes.reason?.message || 'Failed to load providers.');
+      }
+
+      if (analyticsRes.status === 'fulfilled') {
+        setAnalytics(analyticsRes.value);
+      } else {
+        errors.push(analyticsRes.reason?.message || 'Failed to load analytics.');
+      }
+
+      if (bookRes.status === 'fulfilled') {
+        setBookings(bookRes.value.bookings);
+      } else {
+        errors.push(bookRes.reason?.message || 'Failed to load bookings.');
+      }
+
+      if (svcRes.status === 'fulfilled') {
+        setServices(svcRes.value.services);
+      } else {
+        errors.push(svcRes.reason?.message || 'Failed to load services.');
+      }
+
+      if (errors.length > 0) {
+        setError(errors.join(' '));
+      }
     } finally {
       setLoading(false);
     }
@@ -178,6 +197,19 @@ export function AdminWorkspace({
 
   return (
     <div className="space-y-6">
+      {error && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      {loading && (
+        <div className="flex items-center gap-2 rounded-lg border bg-white px-4 py-3 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Loading admin workspace data...
+        </div>
+      )}
 
       {tab === 'analytics' && analytics && (
         <div className="space-y-6">
@@ -405,7 +437,7 @@ export function AdminWorkspace({
                 Provider Applications Review
               </CardTitle>
               <CardDescription>
-                Inspect uploaded verification documents and approve or reject applicants
+                Review provider details and approve or reject applicants
               </CardDescription>
             </div>
             <div className="flex flex-wrap gap-1.5">

@@ -40,6 +40,7 @@ import {
   createSupportRequestApi,
   getBookingsApi,
   getProviderAvailabilityApi,
+  getProviderGigsApi,
   getServicesApi,
   getVerifiedProvidersApi,
   getWalletApi,
@@ -49,6 +50,7 @@ import {
   type AvailabilitySlot,
   type BookingItem,
   type PaymentReceipt,
+  type ProviderGigItem,
   type ProviderProfile,
   type ServiceItem,
 } from '@/lib/api';
@@ -96,6 +98,7 @@ export function CustomerWorkspace({
   const setTab = onTabChange ?? setInternalTab;
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [providers, setProviders] = useState<ProviderProfile[]>([]);
+  const [gigs, setGigs] = useState<ProviderGigItem[]>([]);
   const [bookings, setBookings] = useState<BookingItem[]>([]);
   const [walletBalance, setWalletBalance] = useState<number>(
     user?.walletBalancePkr ?? 10000
@@ -150,7 +153,7 @@ export function CustomerWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const [svcRes, provRes, bookRes, walletRes] = await Promise.all([
+      const [svcRes, provRes, gigRes, bookRes, walletRes] = await Promise.all([
         getServicesApi(),
         getVerifiedProvidersApi({
           category: selectedCategory || undefined,
@@ -158,11 +161,18 @@ export function CustomerWorkspace({
           area: areaFilter.trim() || undefined,
           search: searchText.trim() || undefined,
         }),
+        getProviderGigsApi({
+          category: selectedCategory || undefined,
+          serviceId: selectedServiceId || undefined,
+          area: areaFilter.trim() || undefined,
+          search: searchText.trim() || undefined,
+        }).catch(() => ({ gigs: [] as ProviderGigItem[] })),
         getBookingsApi(),
         getWalletApi(),
       ]);
       setServices(svcRes.services);
       setProviders(provRes.providers);
+      setGigs(gigRes.gigs);
       setBookings(bookRes.bookings);
       setWalletBalance(walletRes.walletBalancePkr);
       setPayments(walletRes.payments);
@@ -223,6 +233,51 @@ export function CustomerWorkspace({
       return true;
     });
   }, [providers, minPriceFilter, maxPriceFilter]);
+
+  const filteredGigs = useMemo(() => {
+    const minP = minPriceFilter ? Number(minPriceFilter) : null;
+    const maxP = maxPriceFilter ? Number(maxPriceFilter) : null;
+    if (minP === null && maxP === null) return gigs;
+    return gigs.filter((g) => {
+      if (minP !== null && !Number.isNaN(minP) && g.pricePkr < minP) return false;
+      if (maxP !== null && !Number.isNaN(maxP) && g.pricePkr > maxP) return false;
+      return true;
+    });
+  }, [gigs, minPriceFilter, maxPriceFilter]);
+
+  async function openGigBookingModal(gig: ProviderGigItem) {
+    const provObj = typeof gig.providerId === 'object' ? gig.providerId : null;
+    if (!provObj) return;
+    const syntheticProvider: ProviderProfile = {
+      _id: provObj._id,
+      userId: '',
+      providerName: provObj.providerName,
+      serviceId: gig.serviceId,
+      category: gig.category,
+      areasServed: gig.areasServed.length ? gig.areasServed : provObj.areasServed,
+      yearsExperience: provObj.yearsExperience,
+      description: gig.description,
+      contactPhone: '',
+      contactEmail: '',
+      verificationStatus: provObj.verificationStatus,
+      rejectionReason: null,
+      documents: [],
+      ratingAvg: provObj.ratingAvg,
+      ratingCount: provObj.ratingCount,
+      joinedDate: gig.createdAt,
+    };
+    setBookingProvider(syntheticProvider);
+    setSelectedSlotId('');
+    setQuotedPricePkr(String(gig.pricePkr));
+    setBookingArea(syntheticProvider.areasServed[0] || user?.area || '');
+    setBookingNotes(`Gig: ${gig.title}`);
+    try {
+      const res = await getProviderAvailabilityApi(provObj._id);
+      setSlots(res.slots);
+    } catch {
+      setSlots([]);
+    }
+  }
 
   async function openBookingModal(provider: ProviderProfile) {
     setBookingProvider(provider);
@@ -524,6 +579,58 @@ export function CustomerWorkspace({
                 </div>
               </div>
             </div>
+
+            {!loading && filteredGigs.length > 0 && (
+              <div className="space-y-3 pt-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Published Provider Gigs ({filteredGigs.length})
+                </p>
+                <div className="grid gap-4 md:grid-cols-2">
+                  {filteredGigs.map((gig) => {
+                    const prov =
+                      typeof gig.providerId === 'object' ? gig.providerId : null;
+                    return (
+                      <Card key={gig._id} className="border-zinc-200 bg-zinc-50/40">
+                        <CardHeader className="pb-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <CardTitle className="text-base">{gig.title}</CardTitle>
+                              <CardDescription>
+                                by {prov?.providerName || 'Verified Provider'} •{' '}
+                                {gig.category}
+                              </CardDescription>
+                            </div>
+                            <Badge className="bg-zinc-900 text-white hover:bg-zinc-900">
+                              Rs. {gig.pricePkr.toLocaleString()}
+                            </Badge>
+                          </div>
+                        </CardHeader>
+                        <CardContent className="space-y-3">
+                          <p className="text-xs text-muted-foreground">
+                            {gig.description}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {gig.areasServed.map((area) => (
+                              <Badge key={area} variant="secondary" className="text-[11px]">
+                                {area}
+                              </Badge>
+                            ))}
+                          </div>
+                          <Button
+                            size="sm"
+                            className="w-full"
+                            onClick={() => void openGigBookingModal(gig)}
+                          >
+                            <Calendar className="h-4 w-4" />
+                            Book Gig (Rs. {gig.pricePkr.toLocaleString()})
+                          </Button>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {loading ? (
               <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">

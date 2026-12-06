@@ -11,6 +11,7 @@ import {
   Loader2,
   MapPin,
   Plus,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { BookingTimelineDialog } from '@/components/BookingTimelineDialog';
@@ -30,8 +31,11 @@ import { useAuth } from '@/context/AuthContext';
 import { useSocket } from '@/context/SocketContext';
 import {
   addMyAvailabilityApi,
+  createMyGigApi,
+  deleteMyGigApi,
   getBookingsApi,
   getMyAvailabilityApi,
+  getMyGigsApi,
   getMyProviderProfileApi,
   getServicesApi,
   submitProviderApplicationApi,
@@ -39,11 +43,12 @@ import {
   type AvailabilitySlot,
   type BookingItem,
   type BookingStatus,
+  type ProviderGigItem,
   type ProviderProfile,
   type ServiceItem,
 } from '@/lib/api';
 
-type ProviderTab = 'jobs' | 'availability' | 'profile';
+type ProviderTab = 'jobs' | 'gigs' | 'availability' | 'profile';
 
 const PROVIDER_NEXT_ACTIONS: Partial<
   Record<BookingStatus, Array<{ status: BookingStatus; label: string; variant?: 'default' | 'outline' | 'destructive' }>>
@@ -83,6 +88,7 @@ export function ProviderWorkspace({
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [profile, setProfile] = useState<ProviderProfile | null>(null);
   const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [gigs, setGigs] = useState<ProviderGigItem[]>([]);
   const [slots, setSlots] = useState<AvailabilitySlot[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -98,6 +104,14 @@ export function ProviderWorkspace({
   const [slotTime, setSlotTime] = useState('10:00-12:00');
   const [addingSlot, setAddingSlot] = useState(false);
 
+  // Create gig form
+  const [gigTitle, setGigTitle] = useState('');
+  const [gigServiceId, setGigServiceId] = useState('');
+  const [gigPricePkr, setGigPricePkr] = useState('2500');
+  const [gigAreas, setGigAreas] = useState('');
+  const [gigDescription, setGigDescription] = useState('');
+  const [creatingGig, setCreatingGig] = useState(false);
+
   const [providerName, setProviderName] = useState(user?.name || '');
   const [serviceId, setServiceId] = useState('');
   const [areasServed, setAreasServed] = useState('');
@@ -109,17 +123,25 @@ export function ProviderWorkspace({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [svcRes, profRes, bookRes, availRes] = await Promise.all([
+      const [svcRes, profRes, bookRes, availRes, gigsRes] = await Promise.all([
         getServicesApi(),
         getMyProviderProfileApi(),
         getBookingsApi(),
         getMyAvailabilityApi().catch(() => ({ slots: [] as AvailabilitySlot[] })),
+        getMyGigsApi().catch(() => ({ gigs: [] as ProviderGigItem[] })),
       ]);
       setServices(svcRes.services);
       const existing = profRes.provider;
       setProfile(existing);
       setBookings(bookRes.bookings);
       setSlots(availRes.slots);
+      setGigs(gigsRes.gigs);
+      if (!gigServiceId && svcRes.services.length > 0) {
+        setGigServiceId(svcRes.services[0]._id);
+      }
+      if (!gigAreas && existing?.areasServed.length) {
+        setGigAreas(existing.areasServed.join(', '));
+      }
       if (!existing && !activeTab) {
         setTab('profile');
       }
@@ -191,6 +213,42 @@ export function ProviderWorkspace({
       setError(err instanceof Error ? err.message : 'Failed to add availability slot.');
     } finally {
       setAddingSlot(false);
+    }
+  }
+
+  async function handleCreateGig(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+    setCreatingGig(true);
+    try {
+      const res = await createMyGigApi({
+        title: gigTitle,
+        serviceId: gigServiceId,
+        pricePkr: Number(gigPricePkr),
+        areasServed: gigAreas,
+        description: gigDescription,
+      });
+      setSuccess(res.message);
+      setGigTitle('');
+      setGigDescription('');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create gig.');
+    } finally {
+      setCreatingGig(false);
+    }
+  }
+
+  async function handleDeleteGig(gigId: string) {
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await deleteMyGigApi(gigId);
+      setSuccess(res.message);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete gig.');
     }
   }
 
@@ -347,6 +405,147 @@ export function ProviderWorkspace({
             )}
           </CardContent>
         </Card>
+      )}
+
+      {tab === 'gigs' && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Create Service Gig</CardTitle>
+              <CardDescription>
+                Publish multiple service offerings (gigs) that customers can click and book directly
+              </CardDescription>
+            </CardHeader>
+            <form onSubmit={handleCreateGig}>
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="gig-title">Gig Title</Label>
+                    <Input
+                      id="gig-title"
+                      required
+                      minLength={3}
+                      placeholder="e.g. Split AC Gas Refill & Deep Wash"
+                      value={gigTitle}
+                      onChange={(e) => setGigTitle(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="gig-service">Service Category</Label>
+                    <select
+                      id="gig-service"
+                      className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      value={gigServiceId}
+                      onChange={(e) => setGigServiceId(e.target.value)}
+                      required
+                    >
+                      {services.map((s) => (
+                        <option key={s._id} value={s._id}>
+                          {s.category} — {s.serviceName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="gig-price">Fixed / Starting Price (PKR)</Label>
+                    <Input
+                      id="gig-price"
+                      type="number"
+                      min={0}
+                      required
+                      value={gigPricePkr}
+                      onChange={(e) => setGigPricePkr(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="gig-areas">Areas Served (comma-separated)</Label>
+                    <Input
+                      id="gig-areas"
+                      required
+                      placeholder="DHA, Clifton, Gulshan-e-Iqbal"
+                      value={gigAreas}
+                      onChange={(e) => setGigAreas(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="gig-desc">What&apos;s Included</Label>
+                  <textarea
+                    id="gig-desc"
+                    rows={3}
+                    required
+                    minLength={5}
+                    placeholder="Describe what is included in this service gig..."
+                    className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    value={gigDescription}
+                    onChange={(e) => setGigDescription(e.target.value)}
+                  />
+                </div>
+
+                <Button type="submit" size="sm" disabled={creatingGig}>
+                  <Plus className="h-4 w-4" />
+                  {creatingGig ? 'Publishing...' : 'Publish Gig'}
+                </Button>
+              </CardContent>
+            </form>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Your Published Gigs ({gigs.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {gigs.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No gigs published yet. Create your first service gig above.
+                </p>
+              ) : (
+                gigs.map((gig) => (
+                  <div
+                    key={gig._id}
+                    className="flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-white p-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-sm">{gig.title}</p>
+                        <Badge variant="outline">{gig.category}</Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {gig.description}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {gig.areasServed.map((area) => (
+                          <Badge key={area} variant="secondary" className="text-[11px]">
+                            {area}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-semibold text-sm">
+                        Rs. {gig.pricePkr.toLocaleString()}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => void handleDeleteGig(gig._id)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {tab === 'availability' && (

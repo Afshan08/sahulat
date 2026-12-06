@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import mongoose from 'mongoose';
+import { connectDatabase } from './config/db.js';
 import adminRoutes from './routes/admin.js';
 import authRoutes from './routes/auth.js';
 import bookingsRoutes from './routes/bookings.js';
@@ -20,7 +21,7 @@ export function createApp() {
 
   app.use(
     cors({
-      origin: process.env.CLIENT_URL || 'http://localhost:5173',
+      origin: process.env.CLIENT_URL || true,
       credentials: true,
     })
   );
@@ -50,4 +51,32 @@ export function createApp() {
   });
 
   return app;
+}
+
+let dbConnectPromise: Promise<void> | null = null;
+
+/**
+ * Serverless-safe Express handler for single-repo Vercel deployments.
+ */
+export function createVercelHandler() {
+  const app = createApp();
+  return async (req: Request, res: Response) => {
+    if (mongoose.connection.readyState !== 1) {
+      const uri = process.env.MONGODB_URI?.trim();
+      if (!uri) {
+        res.status(500).json({ message: 'Missing MONGODB_URI environment variable.' });
+        return;
+      }
+      if (!dbConnectPromise) {
+        dbConnectPromise = connectDatabase(uri)
+          .then(() => undefined)
+          .catch((err) => {
+            dbConnectPromise = null;
+            throw err;
+          });
+      }
+      await dbConnectPromise;
+    }
+    return app(req, res);
+  };
 }

@@ -9,6 +9,7 @@ import {
 import {
   Availability,
   Provider,
+  ProviderGig,
   Service,
 } from '../models/index.js';
 import { createAndEmitNotification } from '../realtime/socket.js';
@@ -199,7 +200,7 @@ router.post(
         { upsert: true, new: true }
       ).populate('serviceId', 'category serviceName minPricePkr maxPricePkr');
 
-      res.status(existingProvider ? 200 : 201).json({
+      res.status(200).json({
         message: 'Provider application submitted for admin review.',
         provider,
       });
@@ -404,5 +405,181 @@ router.get('/:id/availability', async (req, res, next) => {
     next(err);
   }
 });
+
+const createGigSchema = z.object({
+  title: z.string().trim().min(3, 'Title must be at least 3 characters.').max(120),
+  serviceId: z.string().trim().min(1, 'Please select a service.'),
+  description: z
+    .string()
+    .trim()
+    .min(5, 'Description must be at least 5 characters.')
+    .max(1000),
+  pricePkr: z.coerce.number().min(0, 'Price must be 0 or greater.'),
+  areasServed: z.string().trim().min(2, 'Enter at least one area served.'),
+});
+
+/**
+ * Customer-facing: list active service gigs from Verified providers.
+ */
+router.get('/gigs', async (req, res, next) => {
+  try {
+    const filter: Record<string, unknown> = { isActive: true };
+
+    if (typeof req.query.category === 'string' && req.query.category.trim()) {
+      filter.category = req.query.category.trim();
+    }
+    if (
+      typeof req.query.serviceId === 'string' &&
+      mongoose.isValidObjectId(req.query.serviceId)
+    ) {
+      filter.serviceId = req.query.serviceId;
+    }
+    if (typeof req.query.area === 'string' && req.query.area.trim()) {
+      filter.areasServed = { $regex: req.query.area.trim(), $options: 'i' };
+    }
+    if (typeof req.query.search === 'string' && req.query.search.trim()) {
+      const q = req.query.search.trim();
+      filter.$or = [
+        { title: { $regex: q, $options: 'i' } },
+        { description: { $regex: q, $options: 'i' } },
+        { category: { $regex: q, $options: 'i' } },
+      ];
+    }
+
+    const gigs = await ProviderGig.find(filter)
+      .populate({
+        path: 'providerId',
+        match: { verificationStatus: 'Verified' },
+        select:
+          'providerName category areasServed yearsExperience ratingAvg ratingCount verificationStatus',
+      })
+      .populate('serviceId', 'category serviceName minPricePkr maxPricePkr')
+      .sort({ createdAt: -1 });
+
+    res.json({ gigs: gigs.filter((g) => g.providerId !== null) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Provider retrieves their own service gigs.
+ */
+router.get(
+  '/me/gigs',
+  requireAuth,
+  requireRole('provider'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const gigs = await ProviderGig.find({ userId: req.currentUser!._id })
+        .populate('serviceId', 'category serviceName minPricePkr maxPricePkr')
+        .sort({ createdAt: -1 });
+      res.json({ gigs });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Provider creates a new service gig (allowing multiple services/gigs per provider account).
+ */
+router.post(
+  '/me/gigs',
+  requireAuth,
+  requireRole('provider'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const parsed = createGigSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          message: parsed.error.issues[0]?.message || 'Invalid gig input.',
+        });
+        return;
+      }
+
+      const provider = await Provider.findOne({ userId: req.currentUser!._id });
+      if (!provider) {
+        res.status(400).json({
+          message: 'Please submit your Provider Profile first before creating gigs.',
+        });
+        return;
+      }
+
+      if (!mongoose.isValidObjectId(parsed.data.serviceId)) {
+        res.status(400).json({ message: 'Invalid service selected.' });
+        return;
+      }
+
+      const service = await Service.findById(parsed.data.serviceId);
+      if (!service) {
+        res.status(404).json({ message: 'Selected service does not exist.' });
+        return;
+      }
+
+      const areas = parseAreas(parsed.data.areasServed);
+      if (areas.length === 0) {
+        res.status(400).json({ message: 'Please enter at least one area served.' });
+        return;
+      }
+
+      const gig = await ProviderGig.create({
+        providerId: provider._id,
+        userId: req.currentUser!._id,
+        serviceId: service._id,
+        title: parsed.data.title,
+        category: service.category,
+        description: parsed.data.description,
+        pricePkr: parsed.data.pricePkr,
+        areasServed: areas,
+        isActive: true,
+      });
+
+      const populated = await ProviderGig.findById(gig._id).populate(
+        'serviceId',
+        'category serviceName minPricePkr maxPricePkr'
+      );
+
+      res.status(201).json({
+        message: `Service gig "${gig.title}" published.`,
+        gig: populated,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * Provider deletes one of their service gigs.
+ */
+router.delete(
+  '/me/gigs/:gigId',
+  requireAuth,
+  requireRole('provider'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { gigId } = req.params;
+      if (!mongoose.isValidObjectId(gigId)) {
+        res.status(400).json({ message: 'Invalid gig ID.' });
+        return;
+      }
+
+      const deleted = await ProviderGig.findOneAndDelete({
+        _id: gigId,
+        userId: req.currentUser!._id,
+      });
+
+      if (!deleted) {
+        res.status(404).json({ message: 'Gig not found.' });
+        return;
+      }
+
+      res.json({ message: 'Gig removed.' });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 export default router;

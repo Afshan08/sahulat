@@ -411,6 +411,80 @@ export function getProviderAvailabilityApi(
   );
 }
 
+export interface ProviderGigItem {
+  _id: string;
+  providerId:
+    | string
+    | {
+        _id: string;
+        providerName: string;
+        category: string;
+        areasServed: string[];
+        yearsExperience: number;
+        ratingAvg: number;
+        ratingCount: number;
+        verificationStatus: 'Pending' | 'Verified' | 'Rejected';
+      };
+  serviceId:
+    | string
+    | {
+        _id: string;
+        category: string;
+        serviceName: string;
+        minPricePkr: number;
+        maxPricePkr: number;
+      };
+  title: string;
+  category: string;
+  description: string;
+  pricePkr: number;
+  areasServed: string[];
+  isActive: boolean;
+  createdAt: string;
+}
+
+export function getProviderGigsApi(params?: {
+  category?: string;
+  serviceId?: string;
+  area?: string;
+  search?: string;
+}): Promise<{ gigs: ProviderGigItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.category) qs.set('category', params.category);
+  if (params?.serviceId) qs.set('serviceId', params.serviceId);
+  if (params?.area) qs.set('area', params.area);
+  if (params?.search) qs.set('search', params.search);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return request<{ gigs: ProviderGigItem[] }>(`/api/providers/gigs${query}`);
+}
+
+export function getMyGigsApi(): Promise<{ gigs: ProviderGigItem[] }> {
+  return request<{ gigs: ProviderGigItem[] }>('/api/providers/me/gigs');
+}
+
+export function createMyGigApi(payload: {
+  title: string;
+  serviceId: string;
+  description: string;
+  pricePkr: number;
+  areasServed: string;
+}): Promise<{ message: string; gig: ProviderGigItem }> {
+  return request<{ message: string; gig: ProviderGigItem }>(
+    '/api/providers/me/gigs',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function deleteMyGigApi(gigId: string): Promise<{ message: string }> {
+  return request<{ message: string }>(
+    `/api/providers/me/gigs/${encodeURIComponent(gigId)}`,
+    { method: 'DELETE' }
+  );
+}
+
 export function getMyAvailabilityApi(): Promise<{ slots: AvailabilitySlot[] }> {
   return request<{ slots: AvailabilitySlot[] }>('/api/providers/me/availability');
 }

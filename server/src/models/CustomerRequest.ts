@@ -84,8 +84,8 @@ const customerRequestSchema = new Schema<ICustomerRequest>(
 );
 
 export async function generateSupportTicketId(): Promise<string> {
-  const seq = await getNextSequence('supportTicket', 1000);
-  return `SUP-${seq}`;
+  const seq = await getNextSequence('supportTicket');
+  return `SUP-${1000 + seq}`;
 }
 
 export const CustomerRequest = mongoose.model<ICustomerRequest>(

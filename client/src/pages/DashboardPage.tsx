@@ -64,7 +64,7 @@ export function DashboardPage() {
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [customerTab, setCustomerTab] = useState<'browse' | 'bookings' | 'wallet' | 'support'>('browse');
-  const [providerTab, setProviderTab] = useState<'jobs' | 'availability' | 'profile'>('jobs');
+  const [providerTab, setProviderTab] = useState<'jobs' | 'gigs' | 'availability' | 'profile'>('jobs');
   const [adminTab, setAdminTab] = useState<'analytics' | 'bookings' | 'providers' | 'services'>('analytics');
 
   const loadOverview = useCallback(async () => {
@@ -126,6 +126,7 @@ export function DashboardPage() {
       : user.role === 'provider'
       ? [
           { id: 'jobs', label: 'Assigned Jobs' },
+          { id: 'gigs', label: 'My Gigs' },
           { id: 'availability', label: 'Availability' },
           { id: 'profile', label: 'Profile & Verification' },
         ]
@@ -390,7 +391,8 @@ export function DashboardPage() {
           )
         )}
 
-        <div className="grid gap-6 md:grid-cols-2">
+        {!(user.role === 'customer' && customerTab === 'browse') && (
+          <div className="grid gap-6 md:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Account Details</CardTitle>
@@ -470,7 +472,8 @@ export function DashboardPage() {
               </div>
             </CardContent>
           </Card>
-        </div>
+          </div>
+        )}
 
         {user.role === 'customer' && (
           <CustomerWorkspace
